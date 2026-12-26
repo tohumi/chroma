@@ -170,6 +170,25 @@ func yieldTokens(seq iter.Seq[Token], yield func(Token) bool) bool {
 	return true
 }
 
+func (l *LexerState) emit(emitter Emitter, progressed bool, yield func(Token) bool) bool {
+	if typ, ok := emitter.(TokenType); ok && progressed {
+		return typ == Ignore || yield(Token{typ, l.Groups[0]})
+	}
+	var seq iter.Seq[Token]
+	if emitter != nil {
+		seq = emitter.Emit(l.Groups, l)
+	}
+	if !progressed {
+		// An empty match with no state change would never advance.
+		// Let Emit see the original position, but yield the error first.
+		l.Pos++
+		if !yield(Token{Error, string(l.Text[l.Pos-1 : l.Pos])}) {
+			return false
+		}
+	}
+	return seq == nil || yieldTokens(seq, yield)
+}
+
 // Iterator returns an iterator over tokens from the lexer.
 func (l *LexerState) Iterator() iter.Seq[Token] { // nolint: gocognit
 	return func(yield func(Token) bool) {
@@ -259,18 +278,7 @@ func (l *LexerState) Iterator() iter.Seq[Token] { // nolint: gocognit
 				}
 				progressed = progressed || len(l.Stack) != depth || len(l.Stack) == 0 || l.Stack[len(l.Stack)-1] != top
 			}
-			var seq iter.Seq[Token]
-			if rule.Type != nil {
-				seq = rule.Type.Emit(l.Groups, l)
-			}
-			if !progressed {
-				// A zero-width match that did not change state will never advance.
-				l.Pos++
-				if !yield(Token{Error, string(l.Text[l.Pos-1 : l.Pos])}) {
-					return
-				}
-			}
-			if seq != nil && !yieldTokens(seq, yield) {
+			if !l.emit(rule.Type, progressed, yield) {
 				return
 			}
 		}

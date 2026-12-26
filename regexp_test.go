@@ -101,6 +101,46 @@ func TestZeroWidthMatchTerminates(t *testing.T) {
 	assert.Equal(t, []Token{{Error, "b"}}, slices.Collect(it))
 }
 
+func TestSingleTokenEarlyStop(t *testing.T) {
+	calls := 0
+	replace := MutatorFunc(func(state *LexerState) error {
+		calls++
+		state.Groups[0] = "changed"
+		return nil
+	})
+	lexer := mustNewLexer(t, nil, Rules{"root": {
+		{` `, Ignore, nil},
+		{`.`, Name, replace},
+	}})
+	it, err := lexer.Tokenise(" ab")
+	assert.NoError(t, err)
+	for token := range it {
+		assert.Equal(t, Token{Name, "changed"}, token)
+		break
+	}
+	assert.Equal(t, 1, calls)
+}
+
+func TestZeroWidthSingleToken(t *testing.T) {
+	lexer := mustNewLexer(t, nil, Rules{"root": {{`(?=x)`, Name, nil}}})
+	it, err := lexer.Tokenise("x")
+	assert.NoError(t, err)
+	assert.Equal(t, []Token{{Error, "x"}, {Name, ""}}, slices.Collect(it))
+}
+
+func TestZeroWidthEmitOrder(t *testing.T) {
+	var pos int
+	emit := EmitterFunc(func(_ []string, state *LexerState) iter.Seq[Token] {
+		pos = state.Pos
+		return Literator(Token{Name, "empty"})
+	})
+	lexer := mustNewLexer(t, nil, Rules{"root": {{`(?=x)`, emit, nil}}})
+	it, err := lexer.Tokenise("x")
+	assert.NoError(t, err)
+	assert.Equal(t, []Token{{Error, "x"}, {Name, "empty"}}, slices.Collect(it))
+	assert.Equal(t, 0, pos)
+}
+
 func TestZeroWidthPushPopCycleTerminates(t *testing.T) {
 	lexer := mustNewLexer(t, &Config{Name: "loopy"}, Rules{ // nolint: forbidigo
 		"root": {
