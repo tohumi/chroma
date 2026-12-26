@@ -46,15 +46,31 @@ func (b *byGroupsEmitter) ValidateEmitter(rule *CompiledRule) error {
 }
 
 func (b *byGroupsEmitter) Emit(groups []string, state *LexerState) iter.Seq[Token] {
-	iterators := make([]iter.Seq[Token], 0, len(groups)-1)
 	if len(b.emitterList) != len(groups)-1 {
-		iterators = append(iterators, Error.Emit(groups, state))
-	} else {
-		for i, group := range groups[1:] {
-			if b.emitterList[i] != nil {
-				iterators = append(iterators, b.emitterList[i].Emit([]string{group}, state))
+		return Error.Emit(groups, state)
+	}
+	var iterators []iter.Seq[Token]
+	tokens := make([]Token, 0, len(b.emitterList))
+	for i, group := range groups[1:] {
+		switch emitter := b.emitterList[i].(type) {
+		case nil:
+			continue
+		case TokenType:
+			tokens = append(tokens, Token{emitter, group})
+		default:
+			// Custom emitters run eagerly, in group order.
+			if len(tokens) > 0 {
+				iterators = append(iterators, Literator(tokens...))
+				tokens = nil
 			}
+			iterators = append(iterators, emitter.Emit([]string{group}, state))
 		}
+	}
+	if len(iterators) == 0 {
+		return Literator(tokens...)
+	}
+	if len(tokens) > 0 {
+		iterators = append(iterators, Literator(tokens...))
 	}
 	return Concaterator(iterators...)
 }

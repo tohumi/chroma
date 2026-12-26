@@ -296,6 +296,49 @@ func TestByGroupNames(t *testing.T) {
 	assert.Equal(t, []Token{{Error, `abc=123`}}, slices.Collect(it))
 }
 
+func TestByGroupsSkipsNilEmitters(t *testing.T) {
+	emitter := ByGroups(Name, nil, Text)
+	groups := []string{"x:", "x", ":", ""}
+	it := emitter.Emit(groups, nil)
+	groups[1] = "changed"
+	assert.Equal(t, []Token{{Name, "x"}, {Text, ""}}, slices.Collect(it))
+}
+
+func TestByGroupsMixedEmitters(t *testing.T) {
+	var called []string
+	emit := EmitterFunc(func(groups []string, _ *LexerState) iter.Seq[Token] {
+		called = append(called, groups[0])
+		return Literator(Token{Text, groups[0]})
+	})
+	it := ByGroups(Name, emit, nil, Keyword, emit).Emit([]string{"xY:zW", "x", "Y", ":", "z", "W"}, nil)
+	assert.Equal(t, []string{"Y", "W"}, called)
+	assert.Equal(t, []Token{{Name, "x"}, {Text, "Y"}, {Keyword, "z"}, {Text, "W"}}, slices.Collect(it))
+}
+
+func TestCancelCustomGroupSequence(t *testing.T) {
+	calls := 0
+	emit := EmitterFunc(func(_ []string, _ *LexerState) iter.Seq[Token] {
+		return func(yield func(Token) bool) {
+			calls++
+			if !yield(Token{Text, "x"}) {
+				return
+			}
+			calls++
+			yield(Token{Name, "y"})
+		}
+	})
+	lexer := mustNewLexer(t, nil, Rules{"root": {
+		{`(.)(.)`, ByGroups(emit, Name), nil},
+	}})
+	it, err := lexer.Tokenise("ab")
+	assert.NoError(t, err)
+	for token := range it {
+		assert.Equal(t, Token{Text, "x"}, token)
+		break
+	}
+	assert.Equal(t, 1, calls)
+}
+
 func TestIgnoreToken(t *testing.T) {
 	l := Coalesce(mustNewLexer(t, &Config{EnsureNL: true}, Rules{ // nolint: forbidigo
 		"root": {
