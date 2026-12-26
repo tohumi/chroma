@@ -1,7 +1,6 @@
 package chroma
 
 import (
-	"strings"
 	"unicode/utf8"
 
 	"github.com/dlclark/regexp2/v2/syntax"
@@ -9,25 +8,38 @@ import (
 
 type firstChars [utf8.RuneSelf]bool
 
-// A NUL alternative asks regexp2 for a leading set instead of a longer literal.
-// It can only widen the set of possible starts. Unknown prefixes match as usual.
+// regexp2 exposes the possible first characters on its compiled code.
+// A nil prefix means we must try the full pattern, e.g. if it can match "".
 func possibleStarts(pattern string) *firstChars {
-	pattern = strings.TrimPrefix(pattern, `\G`)
-	tree, err := syntax.Parse(pattern+`|\x00`, syntax.ParseOptions{})
-	if err != nil || tree.FindOptimizations.FindMode != syntax.LeadingSet_LeftToRight {
+	tree, err := syntax.Parse(pattern, syntax.ParseOptions{})
+	if err != nil {
 		return nil
 	}
-	set := tree.FindOptimizations.FixedDistanceSets[0].Set
+	code, err := syntax.Write(tree)
+	if err != nil || code.FcPrefix == nil {
+		return nil
+	}
 	var first firstChars
 	for ch := range rune(utf8.RuneSelf) {
-		first[ch] = set.Contains(ch)
+		first[ch] = code.FcPrefix.PrefixSet.Contains(ch)
 	}
 	return &first
 }
 
-// Don't analyse a whole grammar for a short snippet. Wait until the input
-// covers the bytes we need to parse and the ASCII tables we need to fill.
-func (r *RegexLexer) ruleStarts(size int) map[string][]*firstChars {
+// Each state's entries follow its rules in matching order.
+type stateStarts []*firstChars
+
+func (s stateStarts) rejects(i int, ch rune) bool {
+	if s == nil || ch >= utf8.RuneSelf {
+		return false
+	}
+	first := s[i]
+	return first != nil && !first[ch]
+}
+
+// Building the index costs a second compile. Delay it until we've seen as
+// many input bytes as there are bytes of patterns and ASCII tables.
+func (r *RegexLexer) ruleStarts(size int) map[string]stateStarts {
 	if !r.staticRules {
 		return nil
 	}
@@ -40,18 +52,26 @@ func (r *RegexLexer) ruleStarts(size int) map[string][]*firstChars {
 		r.bytesToIndex -= size
 		return nil
 	}
-	r.starts = make(map[string][]*firstChars, len(r.rules))
-	// Includes can put the same rule in several states.
-	first := map[*CompiledRule]*firstChars{}
-	for state, rules := range r.rules {
-		starts := make([]*firstChars, len(rules))
-		for i, rule := range rules {
-			if _, ok := first[rule]; !ok && rule.words == nil {
-				first[rule] = possibleStarts(rule.Regexp.String())
-			}
-			starts[i] = first[rule]
-		}
-		r.starts[state] = starts
-	}
+	r.starts = indexRuleStarts(r.rules)
 	return r.starts
+}
+
+func indexRuleStarts(states CompiledRules) map[string]stateStarts {
+	index := make(map[string]stateStarts, len(states))
+	// Includes can put the same rule in several states.
+	seen := map[*CompiledRule]*firstChars{}
+	for state, rules := range states {
+		starts := make(stateStarts, len(rules))
+		for i, rule := range rules {
+			if rule.words != nil {
+				continue
+			}
+			if _, ok := seen[rule]; !ok {
+				seen[rule] = possibleStarts(rule.Regexp.String())
+			}
+			starts[i] = seen[rule]
+		}
+		index[state] = starts
+	}
+	return index
 }

@@ -133,7 +133,7 @@ type LexerState struct {
 	mutatorContext map[any]any
 	options        *TokeniseOptions
 	newlineAdded   bool
-	starts         map[string][]*firstChars
+	starts         map[string]stateStarts
 }
 
 // Set a value in the context shared by Mutators and Emitters during one
@@ -299,7 +299,7 @@ type RegexLexer struct {
 	mu             sync.Mutex
 	compiled       bool
 	staticRules    bool // No Go callbacks can inspect or change the compiled rules.
-	starts         map[string][]*firstChars
+	starts         map[string]stateStarts
 	bytesToIndex   int
 	rawRules       Rules
 	rawWords       ruleWords
@@ -500,12 +500,9 @@ func (r *RegexLexer) Tokenise(text string, opts ...TokeniseOption) (iter.Seq[Tok
 
 func (l *LexerState) matchRules(rules []*CompiledRule) (int, *CompiledRule, []string, map[string]string, error) {
 	text, pos := l.Text, l.Pos
-	var starts []*firstChars
-	if l.starts != nil && text[pos] < utf8.RuneSelf {
-		starts = l.starts[l.State]
-	}
+	starts := l.starts[l.State]
 	for i, rule := range rules {
-		if starts != nil && starts[i] != nil && !starts[i][text[pos]] {
+		if starts.rejects(i, text[pos]) {
 			continue
 		}
 		if rule.words != nil {
