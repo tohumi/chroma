@@ -494,60 +494,64 @@ func (r *RegexLexer) Tokenise(text string, opts ...TokeniseOption) (iter.Seq[Tok
 }
 
 func (l *LexerState) matchRules(rules []*CompiledRule) (int, *CompiledRule, []string, map[string]string, error) {
+	// Go callbacks may retain groups from earlier matches.
+	var reuse []string
+	if l.staticRules {
+		reuse = l.Groups[:0]
+	}
 	for i, rule := range rules {
-		groups, named, err := l.match(rule)
+		groups, err := rule.match(l.Text, l.Pos, reuse)
 		if err != nil {
 			return 0, nil, nil, nil, fmt.Errorf("matching %q: %w", rule.Pattern, err)
 		}
-		if len(groups) != 0 {
-			return i, rule, groups, named, nil
+		if len(groups) == 0 {
+			continue
 		}
+		var named map[string]string
+		if !l.staticRules {
+			named = rule.namedGroups(groups)
+		}
+		return i, rule, groups, named, nil
 	}
 	return 0, &CompiledRule{}, nil, nil, nil
 }
 
-func (l *LexerState) match(rule *CompiledRule) ([]string, map[string]string, error) {
-	// Go callbacks may retain both the state and captures from earlier matches.
-	// Only reuse storage when the rule set can't call back into user code.
-	var groups []string
-	var named map[string]string
-	if l.staticRules {
-		groups = l.Groups[:0]
-	}
-	if rule.words != nil {
-		end, err := rule.words.match(l.Text, l.Pos)
+func (r *CompiledRule) match(text []rune, pos int, groups []string) ([]string, error) {
+	if r.words != nil {
+		end, err := r.words.match(text, pos)
 		if err != nil || end < 0 {
-			return nil, nil, err
+			return nil, err
 		}
-		word := string(l.Text[l.Pos:end])
-		if !l.staticRules {
-			named = map[string]string{"0": word, "1": word}
-		}
-		return append(groups, word, word), named, nil
+		word := string(text[pos:end])
+		return append(groups, word, word), nil
 	}
-	err := rule.Regexp.FindRunesMatches(l.Text, l.Pos, func(match regexp2.MatchView) bool {
+	err := r.Regexp.FindRunesMatches(text, pos, func(match regexp2.MatchView) bool {
 		start, length, _ := match.GroupRange(0)
-		if start != l.Pos {
+		if start != pos {
 			return false
 		}
-		if match.GroupCount() == 1 {
-			groups = append(groups, string(l.Text[start:start+length]))
-		} else {
+		groups = append(groups, string(text[start:start+length]))
+		if match.GroupCount() > 1 {
 			// Explicit group numbers can have gaps.
-			for _, number := range rule.Regexp.GetGroupNumbers() {
+			for _, number := range r.Regexp.GetGroupNumbers()[1:] {
 				start, length, _ := match.GroupRange(number)
-				groups = append(groups, string(l.Text[start:start+length]))
-			}
-		}
-		if !l.staticRules {
-			named = make(map[string]string, len(groups))
-			for i, name := range rule.Regexp.GetGroupNames() {
-				named[name] = groups[i]
+				groups = append(groups, string(text[start:start+length]))
 			}
 		}
 		return false
 	})
-	return groups, named, err
+	return groups, err
+}
+
+func (r *CompiledRule) namedGroups(groups []string) map[string]string {
+	if r.words != nil {
+		return map[string]string{"0": groups[0], "1": groups[1]}
+	}
+	named := make(map[string]string, len(groups))
+	for i, name := range r.Regexp.GetGroupNames() {
+		named[name] = groups[i]
+	}
+	return named
 }
 
 // replace \r and \r\n with \n
