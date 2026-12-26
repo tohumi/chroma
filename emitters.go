@@ -51,6 +51,13 @@ func (b *byGroupsEmitter) Emit(groups []string, state *LexerState) iter.Seq[Toke
 	}
 	var iterators []iter.Seq[Token]
 	tokens := make([]Token, 0, len(b.emitterList))
+	flush := func() {
+		if len(tokens) > 0 {
+			iterators = append(iterators, Literator(tokens...))
+			// Keep the emitted tokens intact when appending the next group.
+			tokens = tokens[len(tokens):]
+		}
+	}
 	for i, group := range groups[1:] {
 		switch emitter := b.emitterList[i].(type) {
 		case nil:
@@ -59,19 +66,14 @@ func (b *byGroupsEmitter) Emit(groups []string, state *LexerState) iter.Seq[Toke
 			tokens = append(tokens, Token{emitter, group})
 		default:
 			// Custom emitters run eagerly, in group order.
-			if len(tokens) > 0 {
-				iterators = append(iterators, Literator(tokens...))
-				tokens = nil
-			}
+			flush()
 			iterators = append(iterators, emitter.Emit([]string{group}, state))
 		}
 	}
 	if len(iterators) == 0 {
 		return Literator(tokens...)
 	}
-	if len(tokens) > 0 {
-		iterators = append(iterators, Literator(tokens...))
-	}
+	flush()
 	return Concaterator(iterators...)
 }
 
