@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	assert "github.com/alecthomas/assert/v2"
@@ -209,6 +210,102 @@ func TestEnsureLFFunc(t *testing.T) {
 		out := ensureLF(test.in)
 		assert.Equal(t, out, test.out)
 	}
+}
+
+func TestSparseGroups(t *testing.T) {
+	var groups [][]string
+	var named []map[string]string
+	remember := MutatorFunc(func(state *LexerState) error {
+		groups = append(groups, state.Groups)
+		named = append(named, state.NamedGroups)
+		return nil
+	})
+	lexer := mustNewLexer(t, nil, Rules{"root": {
+		{`(?<7>é)?(?<word>[a-z])+`, Name, remember},
+		{` `, Whitespace, nil},
+	}})
+	it, err := lexer.Tokenise("éab c")
+	assert.NoError(t, err)
+	assert.Equal(t, []Token{{Name, "éab"}, {Whitespace, " "}, {Name, "c"}}, slices.Collect(it))
+	assert.Equal(t, [][]string{{"éab", "b", "é"}, {"c", "c", ""}}, groups)
+	assert.Equal(t, []map[string]string{
+		{"0": "éab", "word": "b", "7": "é"},
+		{"0": "c", "word": "c", "7": ""},
+	}, named)
+}
+
+func TestRetainedLexerState(t *testing.T) {
+	var saved *LexerState
+	var first []string
+	var named map[string]string
+	save := EmitterFunc(func(groups []string, state *LexerState) iter.Seq[Token] {
+		saved, first, named = state, state.Groups, state.NamedGroups
+		return Literator(Token{Name, groups[0]})
+	})
+	lexer := mustNewLexer(t, nil, Rules{"root": {
+		{`(a)(b)`, ByGroups(Name, save), nil},
+		{`(?<word>c+)`, Text, nil},
+	}})
+	it, err := lexer.Tokenise("abcc")
+	assert.NoError(t, err)
+	assert.Equal(t, []Token{{Name, "a"}, {Name, "b"}, {Text, "cc"}}, slices.Collect(it))
+	assert.Equal(t, []string{"ab", "a", "b"}, first)
+	assert.Equal(t, map[string]string{"0": "ab", "1": "a", "2": "b"}, named)
+	assert.Equal(t, []string{"cc", "cc"}, saved.Groups)
+	assert.Equal(t, map[string]string{"0": "cc", "word": "cc"}, saved.NamedGroups)
+}
+
+func TestByGroupsSparseNumbers(t *testing.T) {
+	lexer := mustNewLexer(t, nil, Rules{"root": {
+		{`(?<7>é)?([a-z])`, ByGroups(Name, Text), nil},
+	}})
+	it, err := lexer.Tokenise("éab")
+	assert.NoError(t, err)
+	assert.Equal(t, []Token{{Name, "a"}, {Text, "é"}, {Name, "b"}, {Text, ""}}, slices.Collect(it))
+}
+
+func TestReplacedCaptures(t *testing.T) {
+	var rules CompiledRules
+	remember := MutatorFunc(func(state *LexerState) error {
+		rules = state.Rules
+		return nil
+	})
+	lexer := mustNewLexer(t, nil, Rules{"root": {
+		{`!`, Ignore, remember},
+		{`(.)(.)`, ByGroups(Name, Text), nil},
+	}})
+	it, err := lexer.Tokenise("!")
+	assert.NoError(t, err)
+	assert.Equal(t, []Token(nil), slices.Collect(it))
+
+	// Numbered captures are emitted in group order, not source order.
+	rules["root"][1].Regexp = regexp2.MustCompile(`\G(?<9>a)(b)`)
+	it, err = lexer.Tokenise("ab")
+	assert.NoError(t, err)
+	assert.Equal(t, []Token{{Name, "b"}, {Text, "a"}}, slices.Collect(it))
+}
+
+func TestImportedGoRulesSeeCaptures(t *testing.T) {
+	var saved *LexerState
+	remember := MutatorFunc(func(state *LexerState) error {
+		saved = state
+		return nil
+	})
+	base := mustNewLexer(t, &Config{Name: "Base"}, Rules{
+		"root": {{`(?<word>[a-z]+)`, Name, remember}},
+	})
+	fs := fstest.MapFS{"test.xml": {Data: []byte(`<lexer><config><name>Test</name></config>
+		<rules><import lexer="Base"/></rules></lexer>`)}}
+	registry := NewLexerRegistry()
+	registry.Register(base)
+	lexer, err := NewXMLLexer(fs, "test.xml")
+	assert.NoError(t, err)
+	lexer.SetRegistry(registry)
+	it, err := lexer.Tokenise("abc")
+	assert.NoError(t, err)
+	assert.Equal(t, []Token{{Name, "abc"}}, slices.Collect(it))
+	assert.Equal(t, []string{"abc", "abc"}, saved.Groups)
+	assert.Equal(t, map[string]string{"0": "abc", "word": "abc"}, saved.NamedGroups)
 }
 
 func TestByGroupNames(t *testing.T) {

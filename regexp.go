@@ -133,6 +133,7 @@ type LexerState struct {
 	mutatorContext map[any]any
 	options        *TokeniseOptions
 	newlineAdded   bool
+	staticRules    bool // Keep a snapshot: callbacks can replace Lexer.
 }
 
 // Set a value in the context shared by Mutators and Emitters during one
@@ -209,7 +210,7 @@ func (l *LexerState) Iterator() iter.Seq[Token] { // nolint: gocognit
 			if trace != nil {
 				start = time.Now()
 			}
-			ruleIndex, rule, groups, namedGroups, err := matchRules(l.Text, l.Pos, selectedRule)
+			ruleIndex, rule, groups, namedGroups, err := l.matchRules(selectedRule)
 			if err != nil {
 				// The iterator cannot return an error, so panic and let the Formatter recover it.
 				panic(fmt.Errorf("%s: state %s: %w", l.Lexer.config.Name, l.State, err))
@@ -297,6 +298,7 @@ type RegexLexer struct {
 
 	mu             sync.Mutex
 	compiled       bool
+	staticRules    bool // No Go callbacks can inspect or change the compiled rules.
 	rawRules       Rules
 	rawWords       ruleWords
 	rules          map[string][]*CompiledRule
@@ -480,6 +482,7 @@ func (r *RegexLexer) Tokenise(text string, opts ...TokeniseOption) (iter.Seq[Tok
 	state := &LexerState{
 		Registry:       r.registry,
 		newlineAdded:   newlineAdded,
+		staticRules:    r.staticRules,
 		options:        &options,
 		Lexer:          r,
 		Text:           []rune(text),
@@ -490,35 +493,61 @@ func (r *RegexLexer) Tokenise(text string, opts ...TokeniseOption) (iter.Seq[Tok
 	return state.Iterator(), nil
 }
 
-func matchRules(text []rune, pos int, rules []*CompiledRule) (int, *CompiledRule, []string, map[string]string, error) {
+func (l *LexerState) matchRules(rules []*CompiledRule) (int, *CompiledRule, []string, map[string]string, error) {
 	for i, rule := range rules {
-		if rule.words != nil {
-			end, err := rule.words.match(text, pos)
-			if err != nil {
-				return 0, nil, nil, nil, fmt.Errorf("matching %q: %w", rule.Pattern, err)
-			}
-			if end < 0 {
-				continue
-			}
-			word := string(text[pos:end])
-			return i, rule, []string{word, word}, map[string]string{"0": word, "1": word}, nil
-		}
-		match, err := rule.Regexp.FindRunesMatchStartingAt(text, pos)
+		groups, named, err := l.match(rule)
 		if err != nil {
 			return 0, nil, nil, nil, fmt.Errorf("matching %q: %w", rule.Pattern, err)
 		}
-		if match != nil && match.RuneIndex == pos {
-			matchGroups := match.Groups()
-			groups := make([]string, len(matchGroups))
-			namedGroups := make(map[string]string, len(matchGroups))
-			for i, g := range matchGroups {
-				groups[i] = g.String()
-				namedGroups[g.Name] = groups[i]
-			}
-			return i, rule, groups, namedGroups, nil
+		if len(groups) != 0 {
+			return i, rule, groups, named, nil
 		}
 	}
 	return 0, &CompiledRule{}, nil, nil, nil
+}
+
+func (l *LexerState) match(rule *CompiledRule) ([]string, map[string]string, error) {
+	// Go callbacks may retain both the state and captures from earlier matches.
+	// Only reuse storage when the rule set can't call back into user code.
+	var groups []string
+	var named map[string]string
+	if l.staticRules {
+		groups = l.Groups[:0]
+	}
+	if rule.words != nil {
+		end, err := rule.words.match(l.Text, l.Pos)
+		if err != nil || end < 0 {
+			return nil, nil, err
+		}
+		word := string(l.Text[l.Pos:end])
+		if !l.staticRules {
+			named = map[string]string{"0": word, "1": word}
+		}
+		return append(groups, word, word), named, nil
+	}
+	err := rule.Regexp.FindRunesMatches(l.Text, l.Pos, func(match regexp2.MatchView) bool {
+		start, length, _ := match.GroupRange(0)
+		if start != l.Pos {
+			return false
+		}
+		if match.GroupCount() == 1 {
+			groups = append(groups, string(l.Text[start:start+length]))
+		} else {
+			// Explicit group numbers can have gaps.
+			for _, number := range rule.Regexp.GetGroupNumbers() {
+				start, length, _ := match.GroupRange(number)
+				groups = append(groups, string(l.Text[start:start+length]))
+			}
+		}
+		if !l.staticRules {
+			named = make(map[string]string, len(groups))
+			for i, name := range rule.Regexp.GetGroupNames() {
+				named[name] = groups[i]
+			}
+		}
+		return false
+	})
+	return groups, named, err
 }
 
 // replace \r and \r\n with \n
