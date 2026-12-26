@@ -238,6 +238,8 @@ func newXMLRegexLexer(config *Config, from fs.FS, path string) (*RegexLexer, err
 		if err != nil {
 			return nil, nil, fmt.Errorf("%s: %w", path, err)
 		}
+		// Imported states can come from a Go lexer with custom callbacks.
+		regexLexer.staticRules = len(lexer.Rules.Imports) == 0
 		rules, words := lexer.Rules.split()
 		return importRules(regexLexer.registry, lexer.Rules.Imports, rules, words)
 	}

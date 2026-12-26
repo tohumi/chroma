@@ -133,6 +133,7 @@ type LexerState struct {
 	mutatorContext map[any]any
 	options        *TokeniseOptions
 	newlineAdded   bool
+	starts         map[string][]*firstChars
 }
 
 // Set a value in the context shared by Mutators and Emitters during one
@@ -209,7 +210,7 @@ func (l *LexerState) Iterator() iter.Seq[Token] { // nolint: gocognit
 			if trace != nil {
 				start = time.Now()
 			}
-			ruleIndex, rule, groups, namedGroups, err := matchRules(l.Text, l.Pos, selectedRule)
+			ruleIndex, rule, groups, namedGroups, err := l.matchRules(selectedRule)
 			if err != nil {
 				// The iterator cannot return an error, so panic and let the Formatter recover it.
 				panic(fmt.Errorf("%s: state %s: %w", l.Lexer.config.Name, l.State, err))
@@ -297,6 +298,9 @@ type RegexLexer struct {
 
 	mu             sync.Mutex
 	compiled       bool
+	staticRules    bool // No Go callbacks can inspect or change the compiled rules.
+	starts         map[string][]*firstChars
+	bytesToIndex   int
 	rawRules       Rules
 	rawWords       ruleWords
 	rules          map[string][]*CompiledRule
@@ -363,6 +367,9 @@ func (r *RegexLexer) maybeCompile() (err error) {
 					return fmt.Errorf("failed to compile rule %s.%d: %s", state, i, err)
 				}
 				rule.Regexp.MatchTimeout = MatchTimeout
+				if r.staticRules && rule.words == nil {
+					r.bytesToIndex += len(pattern) + len(firstChars{})
+				}
 			}
 		}
 	}
@@ -485,13 +492,22 @@ func (r *RegexLexer) Tokenise(text string, opts ...TokeniseOption) (iter.Seq[Tok
 		Text:           []rune(text),
 		Stack:          []string{options.State},
 		Rules:          r.rules,
+		starts:         r.ruleStarts(len(text)),
 		mutatorContext: map[any]any{},
 	}
 	return state.Iterator(), nil
 }
 
-func matchRules(text []rune, pos int, rules []*CompiledRule) (int, *CompiledRule, []string, map[string]string, error) {
+func (l *LexerState) matchRules(rules []*CompiledRule) (int, *CompiledRule, []string, map[string]string, error) {
+	text, pos := l.Text, l.Pos
+	var starts []*firstChars
+	if l.starts != nil && text[pos] < utf8.RuneSelf {
+		starts = l.starts[l.State]
+	}
 	for i, rule := range rules {
+		if starts != nil && starts[i] != nil && !starts[i][text[pos]] {
+			continue
+		}
 		if rule.words != nil {
 			end, err := rule.words.match(text, pos)
 			if err != nil {
