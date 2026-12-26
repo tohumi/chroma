@@ -31,26 +31,44 @@ func (d *coalescer) Tokenise(text string, options ...TokeniseOption) (iter.Seq[T
 		return nil, err
 	}
 	return func(yield func(Token) bool) {
-		var prev *Token
+		var run *tokenRun
 		for token := range it {
-			if len(token.Value) == 0 {
+			if token.Value == "" {
 				continue
 			}
-			if prev == nil {
-				t := token
-				prev = &t
-			} else if prev.Type == token.Type && len(prev.Value) < 8192 {
-				prev.Value += token.Value
+			if run == nil {
+				run = &tokenRun{Token: token}
+			} else if run.Type == token.Type && run.size() < 8192 {
+				if len(run.buf) == 0 {
+					run.buf = append(run.buf, run.Value...)
+				}
+				run.buf = append(run.buf, token.Value...)
 			} else {
-				if !yield(*prev) {
+				if !yield(run.flush()) {
 					return
 				}
-				t := token
-				prev = &t
+				run.Token = token
 			}
 		}
-		if prev != nil {
-			yield(*prev)
+		if run != nil {
+			yield(run.flush())
 		}
 	}, nil
+}
+
+type tokenRun struct {
+	Token
+	buf []byte // Holds Value once the run spans several tokens.
+}
+
+func (r *tokenRun) size() int {
+	return max(len(r.Value), len(r.buf))
+}
+
+func (r *tokenRun) flush() Token {
+	if len(r.buf) > 0 {
+		r.Value = string(r.buf)
+		r.buf = r.buf[:0]
+	}
+	return r.Token
 }
