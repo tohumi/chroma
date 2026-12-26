@@ -39,10 +39,7 @@ func (d *coalescer) Tokenise(text string, options ...TokeniseOption) (iter.Seq[T
 			if run == nil {
 				run = &tokenRun{Token: token}
 			} else if run.Type == token.Type && run.size() < 8192 {
-				if len(run.buf) == 0 {
-					run.buf = append(run.buf, run.Value...)
-				}
-				run.buf = append(run.buf, token.Value...)
+				run.append(token.Value)
 			} else {
 				if !yield(run.flush()) {
 					return
@@ -56,13 +53,22 @@ func (d *coalescer) Tokenise(text string, options ...TokeniseOption) (iter.Seq[T
 	}, nil
 }
 
+// A run lives in Value until the second token moves it into buf.
 type tokenRun struct {
 	Token
-	buf []byte // Holds Value once the run spans several tokens.
+	buf []byte
 }
 
 func (r *tokenRun) size() int {
-	return max(len(r.Value), len(r.buf))
+	return len(r.Value) + len(r.buf)
+}
+
+func (r *tokenRun) append(value string) {
+	if r.Value != "" {
+		r.buf = append(r.buf, r.Value...)
+		r.Value = ""
+	}
+	r.buf = append(r.buf, value...)
 }
 
 func (r *tokenRun) flush() Token {
